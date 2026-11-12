@@ -643,6 +643,66 @@ function applyLang() {
   render();
 }
 
+// ── TRADUCCIÓN VISUAL DE COMENTARIOS (ES → EN) ────────────────────────────────
+// Solo cambia lo que se ve en pantalla; nunca se escribe la traducción en Monday.
+// Usa el Translator API integrado del navegador (el texto no sale del equipo).
+let _traductorPromise = null;
+let _traductorAvisado = false;
+const _TR_CACHE = {};
+
+function obtenerTraductor() {
+  if (_traductorPromise) return _traductorPromise;
+  if (typeof Translator === "undefined") {
+    _traductorPromise = Promise.resolve(null);
+  } else {
+    _traductorPromise = Translator.create({ sourceLanguage: "es", targetLanguage: "en" })
+      .catch(e => { console.warn("[Traducción] no disponible:", e.message); return null; });
+  }
+  return _traductorPromise;
+}
+
+async function traducirTextarea(ta) {
+  if (LANG !== "en" || ta.dataset.tr === "1") return;
+  if (ta.dataset.leaderName && _leaderDirty.has(ta.dataset.leaderName)) return; // guardado pendiente: no tocar
+  const orig = ta.value;
+  if (!orig.trim()) return;
+  const traductor = await obtenerTraductor();
+  if (!traductor) {
+    if (!_traductorAvisado) {
+      _traductorAvisado = true;
+      alert("Tu navegador no soporta traducción automática de comentarios (requiere Chrome/Edge reciente). Se mostrarán en el idioma original.");
+    }
+    return;
+  }
+  try {
+    if (!(orig in _TR_CACHE)) _TR_CACHE[orig] = await traductor.translate(orig);
+    // Solo aplicar si el idioma sigue en inglés y el usuario no tocó el texto mientras tanto
+    if (LANG === "en" && ta.value === orig && ta.dataset.tr !== "1" && document.activeElement !== ta) {
+      ta.dataset.orig = orig;
+      ta.dataset.tr = "1";
+      ta.value = _TR_CACHE[orig];
+    }
+  } catch(e) { console.warn("[Traducción]", e.message); }
+}
+
+function traducirComentariosVisibles() {
+  if (LANG !== "en") return;
+  document.querySelectorAll(".com-input, .leader-textarea").forEach(traducirTextarea);
+}
+
+// Al editar se muestra el texto original; al salir se vuelve a traducir
+document.addEventListener("focusin", e => {
+  const ta = e.target;
+  if (ta.dataset && ta.dataset.tr === "1") {
+    ta.value = ta.dataset.orig;
+    delete ta.dataset.tr;
+  }
+});
+document.addEventListener("focusout", e => {
+  const ta = e.target;
+  if (ta.matches && ta.matches(".com-input, .leader-textarea")) setTimeout(() => traducirTextarea(ta), 400);
+});
+
 // ── COMENTARIOS / BLOQUEANTES (persistidos en memoria) ────────────────────────
 const COMMENTS = {}; // clave: nombre de actividad → texto del comentario
 
@@ -1192,6 +1252,7 @@ function renderTablaPagina() {
       <td><textarea class="com-input" data-idx="${di}" rows="1" placeholder="—" onchange="guardarComentario(this)" oninput="autoResize(this)">${d.com||''}</textarea></td>
     </tr>`;
   }).join("");
+  traducirComentariosVisibles();
 
   // Paginador
   if (!pageSize || pages <= 1) { pgDiv.innerHTML = ""; return; }
@@ -1337,6 +1398,7 @@ async function writeMondayCell(mondayId, columnId, value, feedbackEl) {
 function guardarComentario(ta) {
   const idx = parseInt(ta.dataset.idx);
   if (isNaN(idx) || !DATA[idx]) return;
+  if (ta.dataset.tr === "1" || ta.value.trim() === (DATA[idx].com || "")) return; // traducción visual o sin cambios: no escribir en Monday
   DATA[idx].com = ta.value.trim();
   const item = DATA[idx];
   if (item.mondayId) writeMondayCell(item.mondayId, MON_COL.com, DATA[idx].com, ta);
@@ -1789,6 +1851,41 @@ function renderDiaBars(vis) {
 
 const MONDAY_TL_BOARD_ID = "18432801726";
 const LEADER_DATA = {};   // nombre ítem → { comment, mondayId, colComment, groupType }
+const LEADER_ITEMS = [];  // todos los ítems de grupos con mes: { name, payload, mes, anio }
+
+function _normNombre(s) {
+  return (s||"").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g,"").trim();
+}
+
+// Interpreta títulos de grupo como "Comentarios TL Oct26", "Comentario Manager Nov 26", "Sept26", "Dic 26"
+function _periodoGrupoLider(title) {
+  const MAP = { ene:1,jan:1,feb:2,mar:3,abr:4,apr:4,may:5,jun:6,jul:7,ago:8,aug:8,sep:9,oct:10,nov:11,dic:12,dec:12 };
+  const m = _normNombre(title).match(/\b(ene|jan|feb|mar|abr|apr|may|jun|jul|ago|aug|sep|oct|nov|dic|dec)[a-z]*\.?[\s_-]*(\d{4}|\d{2})\b/);
+  if (!m) return { mes: null, anio: null };
+  const anio = m[2].length === 2 ? 2000 + parseInt(m[2]) : parseInt(m[2]);
+  return { mes: MAP[m[1]], anio };
+}
+
+// Elige, según los filtros Año/Mes del dashboard, de qué grupo mensual se muestran los comentarios.
+// Sin filtro de mes/año usa el período más reciente.
+function aplicarPeriodoLideres() {
+  if (!LEADER_ITEMS.length) return;
+  const mesSel  = parseInt(document.getElementById("f-mes").value)  || null;
+  const anioSel = parseInt(document.getElementById("f-anio").value) || null;
+  const cand = LEADER_ITEMS.filter(i => (!mesSel || i.mes === mesSel) && (!anioSel || i.anio === anioSel));
+  const target = cand.length ? Math.max(...cand.map(i => i.anio * 100 + i.mes)) : null;
+  const elegidos = target === null ? [] : cand.filter(i => i.anio * 100 + i.mes === target);
+
+  [...PERSONAS_TL, ...PERSONAS_MANAGER].forEach(persona => {
+    if (_leaderDirty.has(persona)) return; // cambios sin guardar: no cambiar de ítem todavía
+    const np = _normNombre(persona);
+    const apellido = np.split(" ").pop();
+    const m = elegidos.find(i => i.name === persona) ||
+              elegidos.find(i => _normNombre(i.name) === np) ||
+              elegidos.find(i => _normNombre(i.name).includes(apellido));
+    LEADER_DATA[persona] = m ? m.payload : { comment: "", mondayId: null, colComment: null };
+  });
+}
 const _leaderDirty = new Set();   // nombres con cambios locales aún no guardados en Monday
 let _leaderPollTimer = null;
 
@@ -1838,6 +1935,8 @@ async function _refrescarComentariosLideres() {
       document.querySelectorAll(".leader-textarea").forEach(ta => {
         if (ta.dataset.leaderName !== name || ta.value === remoto) return;
         ta.value = remoto;
+        delete ta.dataset.tr;
+        traducirTextarea(ta);
         const isB = ["bloqueante","bloqueo","blocker"].some(k => remoto.toLowerCase().includes(k));
         ta.classList.toggle("has-blocker", isB);
         const tag = ta.nextElementSibling;
@@ -1969,6 +2068,7 @@ async function cargarLeaderBoard() {
 
     // Mapa temporal: nombre-normalizado → datos del ítem
     const byNormName = {};
+    LEADER_ITEMS.length = 0;
 
     groups.forEach(group => {
       // Determinar tipo por nombre del grupo (insensible a mayúsculas/tildes)
@@ -1997,9 +2097,15 @@ async function cargarLeaderBoard() {
           groupTitle: group.title,
         };
 
-        // Guardar por nombre exacto Y por nombre normalizado para matching flexible
-        LEADER_DATA[name] = payload;
-        byNormName[_norm(name)] = payload;
+        const per = _periodoGrupoLider(group.title);
+        if (per.mes && per.anio) {
+          // Grupo mensual: se elige según el filtro Año/Mes (ver aplicarPeriodoLideres)
+          LEADER_ITEMS.push({ name, payload, mes: per.mes, anio: per.anio });
+        } else {
+          // Guardar por nombre exacto Y por nombre normalizado para matching flexible
+          LEADER_DATA[name] = payload;
+          byNormName[_norm(name)] = payload;
+        }
 
         // Log de diagnóstico para ver qué nombres llegaron desde Monday
         console.log("[LeaderBoard] ítem encontrado:", JSON.stringify(name), "| grupo:", group.title, "| comentario:", comment.trim() || "(vacío)");
@@ -2010,7 +2116,7 @@ async function cargarLeaderBoard() {
     // aunque el nombre en Monday tenga tildes/capitalización diferente
     const todasLasPersonas = [...PERSONAS_TL, ...PERSONAS_MANAGER];
     todasLasPersonas.forEach(persona => {
-      if (LEADER_DATA[persona]?.mondayId) return; // ya tiene datos exactos
+      if (LEADER_DATA[persona]?.mondayId || LEADER_ITEMS.length) return; // ya tiene datos exactos / se resuelve por período
       const normPersona = _norm(persona);
       const match = byNormName[normPersona];
       if (match) {
@@ -2029,6 +2135,7 @@ async function cargarLeaderBoard() {
       }
     });
 
+    aplicarPeriodoLideres();
     _guardarCacheLideres();
     renderLeaderComments();
     _iniciarPollingLeaderBoard();
@@ -2124,6 +2231,7 @@ function renderManagerCard() {
 
 // ── Render TLs — lista fija PERSONAS_TL ──────────────────────────────────────
 function renderLeaderComments() {
+  aplicarPeriodoLideres(); // sigue el filtro Año/Mes
   renderManagerCard();
   const grid = document.getElementById("leader-comments-grid");
   if (!grid) return;
@@ -2141,6 +2249,7 @@ function renderLeaderComments() {
   grid.querySelectorAll(".leader-textarea").forEach(ta => {
     _attachLeaderListener(ta, name => `tl-sync-${PERSONAS_TL.indexOf(name)}`);
   });
+  traducirComentariosVisibles();
 }
 
 // Compatibilidad legacy
@@ -2625,7 +2734,7 @@ async function ejecutarNuevoMes() {
         return null;
       }
       // Número → número directo
-      if (tipo === "numeric") {
+      if (tipo === "numeric" || tipo === "numbers") {
         const n = parsed.number ?? parsed;
         if (n !== null && n !== undefined && n !== "") return String(n);
         return null;
@@ -2758,6 +2867,7 @@ document.addEventListener("DOMContentLoaded", () => {
 // ── IDIOMA ────────────────────────────────────────────────────────────────────
 document.getElementById("btn-lang").addEventListener("click", () => {
   LANG = LANG === "es" ? "en" : "es";
+  if (LANG === "en") obtenerTraductor(); // dentro del clic: permite descargar el modelo si hace falta
   applyLang();
 });
 
