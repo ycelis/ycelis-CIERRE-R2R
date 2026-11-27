@@ -86,6 +86,11 @@ tbody tr:last-child td{border-bottom:none}
 .com-input:hover{border-color:#d0d7de;background:#f7f8fa}
 .com-input:focus{outline:none;border-color:#3b82d4;background:#fff;height:auto;min-height:28px}
 .com-input::placeholder{color:#adb5bd}
+.dia-input{width:52px;padding:4px 6px;border:1px solid transparent;border-radius:6px;font-size:12px;font-family:inherit;color:#57606a;background:transparent;text-align:center;box-sizing:border-box;transition:border-color .15s,background .15s;-moz-appearance:textfield}
+.dia-input::-webkit-outer-spin-button,.dia-input::-webkit-inner-spin-button{-webkit-appearance:none;margin:0}
+.dia-input:hover{border-color:#d0d7de;background:#f7f8fa}
+.dia-input:focus{outline:none;border-color:#3b82d4;background:#fff;color:#1f2328}
+.dia-input::placeholder{color:#adb5bd}
 .est-select{border:none;border-radius:20px;padding:4px 10px;font-size:11px;font-weight:700;cursor:pointer;outline:none;appearance:none;-webkit-appearance:none;text-align:center;width:100%;min-width:110px;box-sizing:border-box;white-space:nowrap}
 .est-select.s-comp{background:#28a745;color:white}
 .est-select.s-proc{background:#ffc107;color:#333}
@@ -95,10 +100,12 @@ tbody tr:last-child td{border-bottom:none}
 .tipo-select{border:none;border-radius:20px;padding:4px 10px;font-size:11px;font-weight:700;cursor:pointer;outline:none;appearance:none;-webkit-appearance:none;text-align:center;width:100%;min-width:110px;box-sizing:border-box;white-space:nowrap}
 .tipo-select.t-cierre{background:#0d6efd;color:white}
 .tipo-select.t-poscierre{background:#6f42c1;color:white}
+.tipo-select.t-precierre{background:#fd7e14;color:white}
 .tipo-select.t-none{background:#e5e7eb;color:#57606a}
 .tipo-select:focus{box-shadow:0 0 0 2px rgba(59,130,212,.4)}
 .b-cierre{background:#0d6efd;color:white}
 .b-poscierre{background:#6f42c1;color:white}
+.b-precierre{background:#fd7e14;color:white}
 .leader-comments{background:white;padding:16px 18px;border-radius:10px;border:1px solid #e5e7eb}
 .leader-comments h3{font-size:13px;font-weight:700;margin-bottom:12px;color:#1f2328}
 .leader-comments-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:14px}
@@ -503,6 +510,7 @@ const I18N = {
     th_comments:"Estatus Entregable",
     th_tipo:"Estatus Entregable",
     th_com:"Comentarios",
+    tipo_precierre:"Precierre",
     tipo_cierre:"Cierre",
     tipo_poscierre:"Postcierre",
     tbl_no_results:"Sin resultados para los filtros seleccionados.",
@@ -571,6 +579,7 @@ const I18N = {
     th_comments:"Deliverable Status",
     th_tipo:"Deliverable Status",
     th_com:"Comments",
+    tipo_precierre:"Pre-close",
     tipo_cierre:"Close",
     tipo_poscierre:"Post-close",
     tbl_no_results:"No results for the selected filters.",
@@ -1042,7 +1051,7 @@ function reconstruirFiltros() {
   const selTipo = document.getElementById("f-tipo");
   const curTipo = selTipo.value;
   selTipo.innerHTML = `<option value="">${t("f_tipo_all")}</option>`;
-  [["cierre", t("tipo_cierre")], ["poscierre", t("tipo_poscierre")]].forEach(([val, lbl]) => {
+  [["precierre", t("tipo_precierre")], ["cierre", t("tipo_cierre")], ["poscierre", t("tipo_poscierre")]].forEach(([val, lbl]) => {
     const o = document.createElement("option");
     o.value = val; o.textContent = lbl;
     if (val === curTipo) o.selected = true;
@@ -1120,7 +1129,7 @@ const MON_COL = {
 };
 // Labels de Monday → índice (status columns)
 const MON_EST_IDX  = {"COMPLETED": 0, "IN PROCESS": 1, "NOT STARTED": 2};
-const MON_TIPO_IDX = {"cierre": 0, "poscierre": 1, "": 5};
+const MON_TIPO_IDX = {"cierre": 0, "poscierre": 1, "precierre": 2, "": 5};
 const MON_OP_IDX   = {"SCAC": 0, "MEXICO": 1};
 const MON_RESP_IDX = {"Luis Forero": 0, "John Pulido": 1, "Ivonne Hernandez": 2};
 const MON_AREA_IDX = {
@@ -1131,7 +1140,7 @@ const MON_AREA_IDX = {
 const MON_PAIS_IDX = {
   "Colombia": 0, "Mexico": 1, "Panama": 2, "Haiti": 3, "Caribe": 4,
   "Peru": 6, "Nicaragua": 7, "Puerto Rico": 8, "Sounthington": 9,
-  "Jamaica": 10, "Bahamas": 11
+  "Jamaica": 10, "Bahamas": 11, "Dominicana": 12
 };
 
 // Selects editables para cada campo
@@ -1166,10 +1175,11 @@ function paisSelect(dataIdx, currentPais) {
   return `<select class="est-select" style="background:#fff7ed;color:#9a3412;border-radius:20px;border:none;width:100%;white-space:normal" data-idx="${dataIdx}" onchange="cambiarPais(this)">${opts}</select>`;
 }
 
-const TIPO_CLASS = {"cierre":"t-cierre","poscierre":"t-poscierre","":"t-none"};
+const TIPO_CLASS = {"precierre":"t-precierre","cierre":"t-cierre","poscierre":"t-poscierre","":"t-none"};
 function normTipo(v) {
   if (!v) return "";
   const s = v.trim().toLowerCase();
+  if (s === "precierre" || s === "pre-cierre" || s === "pre-close" || s === "pre close") return "precierre";
   if (s === "cierre" || s === "close") return "cierre";
   if (s === "poscierre" || s === "pos-cierre" || s === "postcierre" || s === "post-cierre" || s === "post-close" || s === "post close") return "poscierre";
   return "";
@@ -1179,6 +1189,7 @@ function tipoSelect(dataIdx, currentTipo) {
   const cls  = TIPO_CLASS[norm] || "t-none";
   const opts = [
     `<option value=""${norm===""?" selected":""}>—</option>`,
+    `<option value="precierre"${norm==="precierre"?" selected":""}>${t("tipo_precierre")}</option>`,
     `<option value="cierre"${norm==="cierre"?" selected":""}>${t("tipo_cierre")}</option>`,
     `<option value="poscierre"${norm==="poscierre"?" selected":""}>${t("tipo_poscierre")}</option>`,
   ].join("");
@@ -1242,7 +1253,7 @@ function renderTablaPagina() {
     return `<tr>
       <td style="color:#57606a;font-size:11px">${num}</td>
       <td class="td-act" title="${d.n}"><span class="act-name"><strong>${d.n.charAt(0).toUpperCase()+d.n.slice(1).toLowerCase()}</strong></span></td>
-      <td style="color:#57606a">${d.dia??'—'}</td>
+      <td><input type="number" class="dia-input" min="1" max="31" step="1" data-idx="${di}" value="${d.dia??''}" placeholder="—" onchange="cambiarDia(this)" onkeydown="if(event.key==='Enter')this.blur()"></td>
       <td>${opSelect(di, d.op)}</td>
       <td class="td-area">${areaSelect(di, d.area)}</td>
       <td>${respSelect(di, d.resp)}</td>
@@ -1407,6 +1418,23 @@ function guardarComentario(ta) {
 function autoResize(ta) {
   ta.style.height = "auto";
   ta.style.height = ta.scrollHeight + "px";
+}
+
+// Día → columna numérica (vacío = limpiar la celda)
+function cambiarDia(inp) {
+  const idx = parseInt(inp.dataset.idx);
+  if (isNaN(idx) || !DATA[idx]) return;
+  const raw = inp.value.trim();
+  const nuevo = raw === "" ? null : Number(raw);
+  if (nuevo !== null && (!Number.isInteger(nuevo) || nuevo < 1 || nuevo > 31)) {
+    inp.value = DATA[idx].dia ?? "";   // valor inválido: revertir
+    return;
+  }
+  if (nuevo === (DATA[idx].dia ?? null)) return;
+  DATA[idx].dia = nuevo;
+  const item = DATA[idx];
+  if (item.mondayId) writeMondayCell(item.mondayId, MON_COL.dia, nuevo === null ? "" : String(nuevo), inp);
+  reconstruirFiltros();   // refresca las opciones del filtro Día
 }
 
 // Estatus Entregable/Tipo → columna color_mm7h49bw (Cierre=0, Pos-Cierre=1)
@@ -1784,7 +1812,11 @@ function renderOpBars(vis) {
   ).join("");
 }
 
-// ── BARRAS POR DÍA ────────────────────────────────────────────────────────────
+// ── BARRAS POR DÍA (apiladas por Estatus Entregable: Precierre / Cierre / Postcierre) ──
+const TIPOS_DIA = ["precierre","cierre","poscierre",""];
+const TIPO_DIA_COLOR = {"precierre":"#fd7e14","cierre":"#0d6efd","poscierre":"#6f42c1","":"#adb5bd"};
+function TIPO_DIA_LABEL(tp){ return tp ? t("tipo_"+tp) : "—"; }
+// Filtra por día + mes + año a la vez (clic en una barra de un bloque mensual). Segundo clic limpia.
 function renderDiaBars(vis) {
   const dias = [...new Set(DATA.map(d=>d.dia).filter(d=>d!==null&&d!==""))].sort((a,b)=>a-b);
   if(!dias.length){
@@ -1814,16 +1846,18 @@ function renderDiaBars(vis) {
     // fondo columna
     bars+=`<rect x="${x}" y="4" width="${BAR}" height="${H-26}" fill="#f7f8fa" rx="3"/>`;
 
-    ESTADOS.forEach((est,ei)=>{
-      const n = dData.filter(r=>r.est===est).length;
+    TIPOS_DIA.forEach((tp,ei)=>{
+      const sub = dData.filter(r=>(r.tipo||"")===tp);
+      const n = sub.length;
       if(!n) return;
-      const h = Math.round((n/maxTot)*usableH);
+      const h = Math.max(Math.round((n/maxTot)*usableH), 2);
       yBase -= h;
       const pct = Math.round(n/tot*100);
       const delay = i*0.04 + ei*0.05;
-      bars+=`<rect x="${x}" y="${yBase}" width="${BAR}" height="${h}" fill="${C[est]}" rx="3"
+      const detEst = ESTADOS.map(e=>({e,n:sub.filter(r=>r.est===e).length})).filter(x=>x.n).map(x=>`${ELABELS(x.e)} ${x.n}`).join(" · ");
+      bars+=`<rect x="${x}" y="${yBase}" width="${BAR}" height="${h}" fill="${TIPO_DIA_COLOR[tp]}" rx="3"
         class="ch-bar-y ch-clickable" style="animation-delay:${delay}s"
-        data-lbl="${t('dia_prefix')}${dia} · ${ELABELS(est)}: ${n} (${pct}%) — clic para filtrar"
+        data-lbl="${t('dia_prefix')}${dia} · ${TIPO_DIA_LABEL(tp)}: ${n} (${pct}%) — ${detEst}"
         onclick="_chartFilter('f-dia',${JSON.stringify(String(dia))})"
         onmouseenter="showTip(event,this.dataset.lbl)"
         onmousemove="moveTip(event)"
@@ -1839,9 +1873,9 @@ function renderDiaBars(vis) {
   document.getElementById("chart-dia").innerHTML=
     `<div style="overflow-x:auto"><svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">${bars}</svg></div>`;
 
-  document.getElementById("dia-legend").innerHTML = ESTADOS.map(e=>
-    `<div class="legend-item" onclick="_chartFilter('f-estado','${e}')" title="Filtrar estado ${ELABELS(e)}">
-      <div class="legend-dot" style="background:${C[e]}"></div>${ELABELS(e)}
+  document.getElementById("dia-legend").innerHTML = TIPOS_DIA.filter(tp=>tp!==""||vis.some(r=>!r.tipo)).map(tp=>
+    `<div class="legend-item" ${tp?`onclick="_chartFilter('f-tipo','${tp}')" title="Filtrar por ${TIPO_DIA_LABEL(tp)}"`:""}>
+      <div class="legend-dot" style="background:${TIPO_DIA_COLOR[tp]}"></div>${TIPO_DIA_LABEL(tp)}
     </div>`
   ).join("");
 }
@@ -2258,9 +2292,9 @@ const MANAGER_COMMENT = { get comment(){ return (LEADER_DATA[PERSONAS_MANAGER[0]
 
 // ── BARRAS ESTADO POR TIPO DE ENTREGABLE ─────────────────────────────────────
 function renderTipoEstBars(vis) {
-  const TIPOS = ["cierre","poscierre"];
-  const TIPO_LABEL = {"cierre": t("tipo_cierre"), "poscierre": t("tipo_poscierre")};
-  const TIPO_COLOR = {"cierre":"#0d6efd","poscierre":"#6f42c1"};
+  const TIPOS = ["precierre","cierre","poscierre"];
+  const TIPO_LABEL = {"precierre": t("tipo_precierre"), "cierre": t("tipo_cierre"), "poscierre": t("tipo_poscierre")};
+  const TIPO_COLOR = {"precierre":"#fd7e14","cierre":"#0d6efd","poscierre":"#6f42c1"};
   const W=440, BAR=34, GAP=22, LEFT=118, RIGHT=56;
   const H = TIPOS.length*(BAR+GAP) + 24;
   const maxTot = Math.max(...TIPOS.map(tp=>vis.filter(d=>d.tipo===tp).length), 1);
@@ -2315,9 +2349,9 @@ function renderTipoEstBars(vis) {
 
 // ── DONA DISTRIBUCIÓN CIERRE VS POS-CIERRE ────────────────────────────────────
 function renderTipoDist(vis) {
-  const TIPOS = ["cierre","poscierre"];
-  const TIPO_LABEL = {"cierre": t("tipo_cierre"), "poscierre": t("tipo_poscierre")};
-  const TIPO_COLOR = {"cierre":"#0d6efd","poscierre":"#6f42c1"};
+  const TIPOS = ["precierre","cierre","poscierre"];
+  const TIPO_LABEL = {"precierre": t("tipo_precierre"), "cierre": t("tipo_cierre"), "poscierre": t("tipo_poscierre")};
+  const TIPO_COLOR = {"precierre":"#fd7e14","cierre":"#0d6efd","poscierre":"#6f42c1"};
   // Dona centrada: CX=CY=mitad del viewBox cuadrado
   const R=80, r=46, S=200; // S = tamaño del viewBox cuadrado, CX=CY=S/2
   const CX=S/2, CY=S/2;
@@ -2921,6 +2955,7 @@ function colText(columnValues, ...titles) {
 }
 
 // ── CARGA PRINCIPAL DEL DASHBOARD ─────────────────────────────────────────────
+let _motivoSinMonday = "";
 async function cargarDatosDashboard() {
   const descAuto   = document.getElementById("upload-desc-auto");
   const descManual = document.getElementById("upload-desc-manual");
@@ -2930,6 +2965,7 @@ async function cargarDatosDashboard() {
   descAuto.style.color = "#57606a";
 
   const token = getMondayToken();
+  _motivoSinMonday = token ? "" : "Sin token de Monday guardado en este navegador.";
 
   // 1. Intento directo en tiempo real con Monday.com (con token para tener IDs de edición)
   if (token) {
@@ -2938,6 +2974,7 @@ async function cargarDatosDashboard() {
       return;
     } catch(errDirecto) {
       console.warn("Monday live connection error:", errDirecto.message);
+      _motivoSinMonday = "Monday rechazó la conexión: " + errDirecto.message + " (revisa el token).";
     }
   }
 
@@ -3159,10 +3196,11 @@ async function autoCargarDesdeRepo(silencioso = false) {
     descManual.style.display = "none";
 
   } catch(err) {
-    if (!silencioso) {
-      descAuto.innerHTML = `ℹ️ No se encontró <code>data/cierre.xlsx</code>. <span style="margin-left:8px;font-size:11px;cursor:pointer;color:#3b82d4" onclick="cargarDesdeMondayAPI()">🔃 Conectar Monday</span>`;
-      descAuto.style.color = "#57606a";
-    }
+    const motivo = _motivoSinMonday || "No se pudo leer Monday.";
+    descAuto.innerHTML = `⚠️ <strong>Sin conexión con Monday.</strong> ${motivo} Se muestran datos de ejemplo de un solo mes.
+      <span style="margin-left:8px;font-size:11px;cursor:pointer;color:#3b82d4;font-weight:700" onclick="configurarTokenMonday()">🔑 Ingresar token</span>
+      <span style="margin-left:8px;font-size:11px;cursor:pointer;color:#3b82d4" onclick="cargarDesdeMondayAPI()">🔃 Reintentar</span>`;
+    descAuto.style.color = "#b45309";
     descManual.style.display = "none";
     // Inicializar con datos precargados si no hay nada
     reconstruirFiltros();
