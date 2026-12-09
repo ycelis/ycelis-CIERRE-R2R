@@ -4,6 +4,8 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title> Centro de Operaciones de Cierre Financiero – RTR México y SCAC </title>
+<!-- Monday SDK oficial: conexión automática OAuth 2.1 sin tokens personales -->
+<script src="https://cdn.jsdelivr.net/npm/monday-sdk-js/dist/main.js"></script>
 <!-- SheetJS: leer archivos Excel en el navegador sin servidor -->
 <script src="https://cdn.sheetjs.com/xlsx-0.20.2/package/dist/xlsx.full.min.js"></script>
 <style>
@@ -1365,7 +1367,6 @@ const _ultimaEscritura = {};
 
 async function writeMondayCell(mondayId, columnId, value, feedbackEl) {
   if (!mondayId || !columnId) return;
-  const token = getMondayToken();
   const boardId = getMondayBoardId();
 
   _escriturasPendientes++;
@@ -1373,38 +1374,16 @@ async function writeMondayCell(mondayId, columnId, value, feedbackEl) {
   try {
     if (feedbackEl) feedbackEl.style.outline = "2px solid #f59e0b";
 
-    if (token) {
-      // Escritura directa vía API de Monday con el token configurado
-      const valueStr = JSON.stringify(JSON.stringify(value));
-      const mutation = `mutation {
-        change_column_value(
-          item_id: ${mondayId},
-          board_id: ${boardId},
-          column_id: "${columnId}",
-          value: ${valueStr}
-        ) { id }
-      }`;
-      const res = await fetch(MONDAY_API_URL, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "Authorization": token,
-          "API-Version": "2024-01"
-        },
-        body: JSON.stringify({ query: mutation })
-      });
-      const json = await res.json();
-      if (json.errors && json.errors.length) throw new Error(json.errors[0].message);
-    } else {
-      // Fallback a servidor local backend
-      const res = await fetch("/api/update-cell", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ itemId: mondayId, columnId, value })
-      });
-      const json = await res.json();
-      if (!res.ok || json.error) throw new Error(json.error || `HTTP ${res.status}`);
-    }
+    const valueStr = JSON.stringify(JSON.stringify(value));
+    const mutation = `mutation {
+      change_column_value(
+        item_id: ${mondayId},
+        board_id: ${boardId},
+        column_id: "${columnId}",
+        value: ${valueStr}
+      ) { id }
+    }`;
+    await mondayApiCall(mutation);
 
     if (feedbackEl) { feedbackEl.style.outline = "2px solid #28a745"; setTimeout(()=>{ feedbackEl.style.outline=""; }, 1500); }
   } catch(err) {
@@ -1949,21 +1928,14 @@ function _keepLocalLeaderText(root) {
 let _leaderRefrescando = false;
 async function _refrescarComentariosLideres() {
   if (_leaderRefrescando) return;
-  const token = getMondayToken();
   const personas = [...PERSONAS_TL, ...PERSONAS_MANAGER].filter(n => LEADER_DATA[n]?.mondayId && LEADER_DATA[n]?.colComment);
-  if (!token || !personas.length) return;
+  if (!personas.length) return;
   _leaderRefrescando = true;
   try {
     const ids = [...new Set(personas.map(n => LEADER_DATA[n].mondayId))];
     const cols = [...new Set(personas.map(n => LEADER_DATA[n].colComment))];
     const query = `{ items(ids: [${ids.join(",")}]) { id column_values(ids: ${JSON.stringify(cols)}) { id text } } }`;
-    const res = await fetch(MONDAY_API_URL, {
-      method: "POST",
-      headers: { "Content-Type":"application/json","Authorization":token,"API-Version":"2024-01" },
-      body: JSON.stringify({ query })
-    });
-    if (!res.ok) return;
-    const json = await res.json();
+    const json = await mondayApiCall(query);
     if (json.errors?.length) { console.warn("[LeaderBoard] refresco:", json.errors[0].message); return; }
     const porItem = {};
     (json.data?.items || []).forEach(it => { porItem[it.id] = it.column_values || []; });
@@ -2029,19 +2001,13 @@ function _guardarCacheLideres() {
 
 // Al recargar (F5) o cerrar la pestaña, envía a Monday lo que aún no se haya guardado
 function _guardarPendientesAlSalir() {
-  const token = getMondayToken();
-  if (!token) return;
   _leaderDirty.forEach(name => {
     const d = LEADER_DATA[name];
     const ta = [...document.querySelectorAll(".leader-textarea")].find(x => x.dataset.leaderName === name);
     if (!d?.mondayId || !d?.colComment || !ta) return;
     const mutation = `mutation { change_simple_column_value(item_id: "${d.mondayId}", board_id: "${MONDAY_TL_BOARD_ID}", column_id: "${d.colComment}", value: ${JSON.stringify(ta.value)}) { id } }`;
     try {
-      fetch(MONDAY_API_URL, {
-        method: "POST", keepalive: true,
-        headers: { "Content-Type":"application/json","Authorization":token,"API-Version":"2024-01" },
-        body: JSON.stringify({ query: mutation })
-      });
+      mondayApiCall(mutation);
     } catch(e) {}
   });
 }
@@ -2051,8 +2017,6 @@ window.addEventListener("beforeunload", _guardarPendientesAlSalir);
 // ── Escritura bidireccional hacia Monday ─────────────────────────────────────
 async function writeMondayLeaderCell(mondayId, columnId, value, iconEl) {
   if (!mondayId || !columnId) return;
-  const token = getMondayToken();
-  if (!token) return;
   if (iconEl) { iconEl.className = "leader-sync-icon saving"; iconEl.title = "Guardando…"; }
   try {
     const mutation = `mutation {
@@ -2063,13 +2027,7 @@ async function writeMondayLeaderCell(mondayId, columnId, value, iconEl) {
         value: ${JSON.stringify(value)}
       ) { id }
     }`;
-    const res = await fetch(MONDAY_API_URL, {
-      method: "POST",
-      headers: { "Content-Type":"application/json","Authorization":token,"API-Version":"2024-01" },
-      body: JSON.stringify({ query: mutation })
-    });
-    const json = await res.json();
-    if (json.errors?.length) throw new Error(json.errors[0].message);
+    const json = await mondayApiCall(mutation);
     if (iconEl) { iconEl.className = "leader-sync-icon saved"; iconEl.title = "Guardado ✓"; setTimeout(()=>{ iconEl.className="leader-sync-icon"; iconEl.title=""; }, 2000); }
   } catch(err) {
     console.error("writeMondayLeaderCell:", err.message);
@@ -2079,8 +2037,6 @@ async function writeMondayLeaderCell(mondayId, columnId, value, iconEl) {
 
 // ── Carga bidireccional: lee grupos del board TL ──────────────────────────────
 async function cargarLeaderBoard() {
-  const token = getMondayToken();
-  if (!token) return;
   try {
     // Traer por grupos para distinguir TL vs Manager
     const query = `{
@@ -2096,13 +2052,7 @@ async function cargarLeaderBoard() {
         }
       }
     }`;
-    const res = await fetch(MONDAY_API_URL, {
-      method: "POST",
-      headers: { "Content-Type":"application/json","Authorization":token,"API-Version":"2024-01" },
-      body: JSON.stringify({ query })
-    });
-    if (!res.ok) { console.warn("[LeaderBoard] HTTP", res.status, "al leer comentarios de Monday"); return; }
-    const json = await res.json();
+    const json = await mondayApiCall(query);
     if (json.errors?.length) { console.warn("[LeaderBoard] error de Monday:", json.errors[0].message); return; }
 
     const groups = json.data?.boards?.[0]?.groups || [];
@@ -2469,7 +2419,6 @@ function renderListaTableros(boards) {
 }
 
 async function abrirSelectorTablero() {
-  const token = getMondayToken();
   const overlay = document.getElementById("sb-overlay");
   const list    = document.getElementById("sb-list");
   const status  = document.getElementById("sb-status");
@@ -2477,11 +2426,6 @@ async function abrirSelectorTablero() {
   document.getElementById("sb-search").value = "";
   status.textContent = "";
   overlay.style.display = "flex";
-
-  if (!token) {
-    list.innerHTML = `<p style="padding:14px;font-size:12px;color:#b02a37;text-align:center">⚠ Se requiere token de Monday</p>`;
-    return;
-  }
 
   // Si ya tenemos caché reciente, mostrar inmediatamente
   if (_todosLosTableros.length) {
@@ -2502,12 +2446,7 @@ async function abrirSelectorTablero() {
         items_count
       }
     }`;
-    const res = await fetch(MONDAY_API_URL, {
-      method: "POST",
-      headers: { "Content-Type":"application/json","Authorization":token,"API-Version":"2024-01" },
-      body: JSON.stringify({ query })
-    });
-    const json = await res.json();
+    const json = await mondayApiCall(query);
     if (json.errors?.length) throw new Error(json.errors[0].message);
     _todosLosTableros = (json.data?.boards || []).filter(b => b.name && b.id);
     renderListaTableros(_todosLosTableros);
@@ -2637,12 +2576,11 @@ function cerrarModalNuevoMes() {
 }
 
 async function diagnosticarColumnas() {
-  const token       = getMondayToken();
   const boardId     = getMondayBoardId();
   const grupoId     = document.getElementById("nm-source-sel").value;
   const diagDiv     = document.getElementById("nm-diag");
   const diagBtn     = document.getElementById("nm-btn-diag");
-  if (!token || !grupoId) return;
+  if (!grupoId) return;
 
   diagBtn.disabled  = true;
   diagDiv.style.display = "block";
@@ -2654,12 +2592,7 @@ async function diagnosticarColumnas() {
         column_values { id text value column { title type } }
       }}
     }}}`;
-    const res  = await fetch(MONDAY_API_URL, {
-      method:"POST",
-      headers:{"Content-Type":"application/json","Authorization":token,"API-Version":"2024-01"},
-      body: JSON.stringify({ query: q })
-    });
-    const json = await res.json();
+    const json = await mondayApiCall(q);
     const item = json.data?.boards?.[0]?.groups?.[0]?.items_page?.items?.[0];
     if (!item) { diagDiv.textContent = "⚠ No se encontró ningún ítem en el grupo."; return; }
 
@@ -2683,9 +2616,7 @@ async function diagnosticarColumnas() {
 }
 
 async function ejecutarNuevoMes() {
-  const token   = getMondayToken();
   const boardId = getMondayBoardId();
-  if (!token) return;
 
   const nuevoNombre       = document.getElementById("nm-nombre-input").value.trim();
   const grupoFuenteId     = document.getElementById("nm-source-sel").value;
@@ -2708,12 +2639,7 @@ async function ejecutarNuevoMes() {
     // 1. Crear el nuevo grupo
     prog.textContent = "Creando grupo…";
     const mutGrp = `mutation { create_group(board_id: ${boardId}, group_name: ${JSON.stringify(nuevoNombre)}) { id } }`;
-    const resGrp = await fetch(MONDAY_API_URL, {
-      method:"POST",
-      headers:{"Content-Type":"application/json","Authorization":token,"API-Version":"2024-01"},
-      body: JSON.stringify({ query: mutGrp })
-    });
-    const jsonGrp = await resGrp.json();
+    const jsonGrp = await mondayApiCall(mutGrp);
     if (jsonGrp.errors?.length) throw new Error(jsonGrp.errors[0].message);
     const nuevoGrupoId = jsonGrp.data.create_group.id;
 
@@ -2731,12 +2657,7 @@ async function ejecutarNuevoMes() {
         }
       }
     }`;
-    const resIt = await fetch(MONDAY_API_URL, {
-      method:"POST",
-      headers:{"Content-Type":"application/json","Authorization":token,"API-Version":"2024-01"},
-      body: JSON.stringify({ query: qItems })
-    });
-    const jsonIt = await resIt.json();
+    const jsonIt = await mondayApiCall(qItems);
     if (jsonIt.errors?.length) throw new Error(jsonIt.errors[0].message);
     const itemsFuente = jsonIt.data?.boards?.[0]?.groups?.[0]?.items_page?.items || [];
 
@@ -2824,12 +2745,7 @@ async function ejecutarNuevoMes() {
         ) { id }
       }`;
       try {
-        const resItem = await fetch(MONDAY_API_URL, {
-          method:"POST",
-          headers:{"Content-Type":"application/json","Authorization":token,"API-Version":"2024-01"},
-          body: JSON.stringify({ query: mutItem })
-        });
-        const jsonItem = await resItem.json();
+        const jsonItem = await mondayApiCall(mutItem);
         if (jsonItem.errors?.length || !jsonItem.data?.create_item?.id) {
           console.warn("⚠ Ítem falló:", item.name, jsonItem.errors?.[0]?.message);
           fallidos++;
@@ -2921,21 +2837,57 @@ document.getElementById("btn-lang").addEventListener("click", () => {
 const MONDAY_BOARD_ID = "18432754378";
 const MONDAY_API_URL  = "https://api.monday.com/v2";
 
-// El token de Monday NO va en el código: cada persona lo ingresa una vez y queda solo en su navegador.
+// Inicialización del SDK oficial de Monday para autenticación OAuth 2.1
+const _mondaySDK = (typeof window.mondaySdk === "function") ? window.mondaySdk() : null;
+
+// Escuchar contexto de Monday para obtener boardId automáticamente si está embebido
+if (_mondaySDK) {
+  try {
+    _mondaySDK.listen("context", res => {
+      if (res?.data?.boardId) {
+        localStorage.setItem("monday_board_id", String(res.data.boardId));
+      }
+    });
+  } catch(e) {}
+}
+
+// Llamada unificada a la API de Monday (prioriza SDK OAuth 2.1; usa token manual solo como fallback)
+async function mondayApiCall(query) {
+  if (_mondaySDK && typeof _mondaySDK.api === "function") {
+    try {
+      const res = await _mondaySDK.api(query);
+      if (res && res.data) return res;
+      if (res && res.errors && res.errors.length) throw new Error(res.errors[0].message);
+    } catch(err) {
+      console.warn("[MondaySDK] Intento vía SDK falló:", err.message);
+    }
+  }
+
+  const token = getMondayToken();
+  if (token) {
+    const res = await fetch(MONDAY_API_URL, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "Authorization": token,
+        "API-Version": "2024-01"
+      },
+      body: JSON.stringify({ query })
+    });
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    const json = await res.json();
+    if (json.errors && json.errors.length) throw new Error(json.errors[0].message);
+    return json;
+  }
+
+  throw new Error("No hay conexión con Monday (sesión OAuth requerida).");
+}
+
 function getMondayToken() {
   return (localStorage.getItem("monday_token") || "").trim();
 }
 function configurarTokenMonday() {
-  const actual = getMondayToken();
-  const nuevo = prompt(
-    "Pega tu token personal de Monday.com (Monday → Avatar → Developers → My access tokens).\n" +
-    "Se guarda solo en este navegador. Déjalo vacío para borrar el guardado.",
-    actual
-  );
-  if (nuevo === null) return;
-  const v = nuevo.trim();
-  if (v) localStorage.setItem("monday_token", v); else localStorage.removeItem("monday_token");
-  location.reload();
+  abrirSelectorTablero();
 }
 function getMondayBoardId() {
   return localStorage.getItem("monday_board_id") || MONDAY_BOARD_ID;
@@ -2975,18 +2927,13 @@ async function cargarDatosDashboard() {
   descAuto.innerHTML = `⏳ Conectando con <strong>Monday.com</strong>…`;
   descAuto.style.color = "#57606a";
 
-  const token = getMondayToken();
-  _motivoSinMonday = token ? "" : "Sin token de Monday guardado en este navegador.";
-
-  // 1. Intento directo en tiempo real con Monday.com (con token para tener IDs de edición)
-  if (token) {
-    try {
-      await cargarDesdeMondayDirecto(token);
-      return;
-    } catch(errDirecto) {
-      console.warn("Monday live connection error:", errDirecto.message);
-      _motivoSinMonday = "Monday rechazó la conexión: " + errDirecto.message + " (revisa el token).";
-    }
+  // 1. Intento directo en tiempo real con Monday.com (SDK OAuth 2.1)
+  try {
+    await cargarDesdeMondayDirecto();
+    return;
+  } catch(errDirecto) {
+    console.warn("Monday live connection error:", errDirecto.message);
+    _motivoSinMonday = "Monday: " + errDirecto.message;
   }
 
   // 2. Intento desde datos sincronizados (data/cierre.json)
@@ -3085,9 +3032,7 @@ function procesarItemsMonday(items) {
 }
 
 // Consulta todos los grupos/ítems del tablero y devuelve { groups, items } (items con group.title inyectado)
-async function consultarItemsMonday(token) {
-  // Usamos groups { items } para obtener todos los períodos (sin límite de items_page)
-  // y para que cada ítem tenga garantizado su group.title (= mes/año)
+async function consultarItemsMonday() {
   const query = `{
     boards(ids: ${getMondayBoardId()}) {
       name
@@ -3107,19 +3052,7 @@ async function consultarItemsMonday(token) {
       }
     }
   }`;
-  const res = await fetch(MONDAY_API_URL, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "Authorization": token,
-      "API-Version": "2024-01"
-    },
-    body: JSON.stringify({ query })
-  });
-  if (!res.ok) throw new Error("HTTP " + res.status);
-  const json = await res.json();
-  if (json.errors && json.errors.length) throw new Error(json.errors[0].message);
-
+  const json = await mondayApiCall(query);
   const groups = json.data?.boards?.[0]?.groups || [];
   if (!groups.length) throw new Error("Sin grupos");
 
@@ -3136,8 +3069,8 @@ async function consultarItemsMonday(token) {
   return { groups, items };
 }
 
-async function cargarDesdeMondayDirecto(token) {
-  const { groups, items } = await consultarItemsMonday(token);
+async function cargarDesdeMondayDirecto() {
+  const { groups, items } = await consultarItemsMonday();
   // Guardar grupos para uso en el modal Nuevo Mes
   _mondayGroups = groups.map(g => ({ id: g.id, title: g.title }));
   console.log("[Monday] Grupos encontrados:", groups.map(g => g.title));
@@ -3160,13 +3093,12 @@ function _usuarioEditandoTabla() {
 
 async function _refrescarTablaPrincipal() {
   if (_tablaRefrescando || document.hidden) return;
-  const token = getMondayToken();
-  if (!token || !DATA.length) return;
+  if (!DATA.length) return;
   if (_usuarioEditandoTabla() || _escriturasPendientes > 0) return;   // reintenta en el siguiente ciclo
   _tablaRefrescando = true;
   const inicio = Date.now();
   try {
-    const { items } = await consultarItemsMonday(token);
+    const { items } = await consultarItemsMonday();
     // Si el usuario empezó a editar o guardar mientras se consultaba, se descarta este ciclo
     if (_usuarioEditandoTabla() || _escriturasPendientes > 0) return;
 
