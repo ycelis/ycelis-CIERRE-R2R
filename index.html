@@ -80,6 +80,7 @@ td{padding:7px 8px;border-bottom:1px solid #f0f2f5;vertical-align:middle;overflo
 td.td-est,td.td-tipo{overflow:visible;white-space:nowrap}
 td.td-act,td.td-area{overflow:visible;white-space:normal;word-break:break-word;text-align:center}
 tbody tr:hover{background:#f7f8fa}
+tbody tr.row-changed{background:#fff8c5;transition:background 1s}
 tbody tr:last-child td{border-bottom:none}
 .act-name{width:100%;white-space:normal;word-break:break-word;text-transform:none;display:block;text-align:center}
 .com-input{width:100%;padding:4px 6px;border:1px solid transparent;border-radius:6px;font-size:11px;font-family:inherit;color:#1f2328;background:transparent;resize:none;line-height:1.5;overflow:hidden;height:28px;transition:border-color .15s,background .15s;box-sizing:border-box}
@@ -1226,6 +1227,7 @@ function filtrar() {
 // ── PAGINACIÓN DE LA TABLA ────────────────────────────────────────────────────
 let _visCache   = [];
 let _pgCurrent  = 0;
+const _resaltarIds = new Set();   // ítems de Monday modificados por otros usuarios (resaltado temporal)
 
 function renderTablaPagina() {
   const pageSize = parseInt(document.getElementById("pg-size").value) || 0;
@@ -1250,7 +1252,7 @@ function renderTablaPagina() {
   tbody.innerHTML = pagina.map((d, i) => {
     const di  = DATA.indexOf(d);
     const num = start + i + 1;
-    return `<tr>
+    return `<tr${d.mondayId && _resaltarIds.has(d.mondayId) ? ' class="row-changed"' : ''}>
       <td style="color:#57606a;font-size:11px">${num}</td>
       <td class="td-act" title="${d.n}"><span class="act-name"><strong>${d.n.charAt(0).toUpperCase()+d.n.slice(1).toLowerCase()}</strong></span></td>
       <td><input type="number" class="dia-input" min="1" max="31" step="1" data-idx="${di}" value="${d.dia??''}" placeholder="—" onchange="cambiarDia(this)" onkeydown="if(event.key==='Enter')this.blur()"></td>
@@ -1357,11 +1359,17 @@ function render() {
 
 // ── ESCRITURA EN MONDAY.COM (DIRECTA / BACKEND) ───────────────────────────────
 
+// Control para el refresco colaborativo: escrituras en curso y última escritura propia por ítem
+let _escriturasPendientes = 0;
+const _ultimaEscritura = {};
+
 async function writeMondayCell(mondayId, columnId, value, feedbackEl) {
   if (!mondayId || !columnId) return;
   const token = getMondayToken();
   const boardId = getMondayBoardId();
 
+  _escriturasPendientes++;
+  _ultimaEscritura[mondayId] = Date.now();
   try {
     if (feedbackEl) feedbackEl.style.outline = "2px solid #f59e0b";
 
@@ -1402,6 +1410,9 @@ async function writeMondayCell(mondayId, columnId, value, feedbackEl) {
   } catch(err) {
     console.error("Error al actualizar campo en Monday:", err.message);
     if (feedbackEl) { feedbackEl.style.outline = "2px solid #dc3545"; setTimeout(()=>{ feedbackEl.style.outline=""; }, 2000); }
+  } finally {
+    _escriturasPendientes--;
+    _ultimaEscritura[mondayId] = Date.now();
   }
 }
 
@@ -3007,12 +3018,8 @@ async function cargarDatosDashboard() {
   autoCargarDesdeRepo(true);
 }
 
-function procesarItemsMonday(items) {
-  const descAuto = document.getElementById("upload-desc-auto");
-  const status   = document.getElementById("file-status");
-  const descManual = document.getElementById("upload-desc-manual");
-
-  const nuevos = items.map(item => {
+function mapearItemsMonday(items) {
+  return items.map(item => {
     const cv = item.column_values || [];
     const estRaw  = colText(cv, "Estatus Cierre","Estatus","Estado","Status","Estatus_Cierre","estado");
     const diaRaw  = colText(cv, "Dia","Día","DIA","Day","dia");
@@ -3049,6 +3056,14 @@ function procesarItemsMonday(items) {
       anio: periodo.anio,
     };
   }).filter(d => d.n);
+}
+
+function procesarItemsMonday(items) {
+  const descAuto = document.getElementById("upload-desc-auto");
+  const status   = document.getElementById("file-status");
+  const descManual = document.getElementById("upload-desc-manual");
+
+  const nuevos = mapearItemsMonday(items);
 
   if (nuevos.length > 0) {
     normalizarDatos(nuevos);
@@ -3069,7 +3084,8 @@ function procesarItemsMonday(items) {
   }
 }
 
-async function cargarDesdeMondayDirecto(token) {
+// Consulta todos los grupos/ítems del tablero y devuelve { groups, items } (items con group.title inyectado)
+async function consultarItemsMonday(token) {
   // Usamos groups { items } para obtener todos los períodos (sin límite de items_page)
   // y para que cada ítem tenga garantizado su group.title (= mes/año)
   const query = `{
@@ -3107,9 +3123,6 @@ async function cargarDesdeMondayDirecto(token) {
   const groups = json.data?.boards?.[0]?.groups || [];
   if (!groups.length) throw new Error("Sin grupos");
 
-  // Guardar grupos para uso en el modal Nuevo Mes
-  _mondayGroups = groups.map(g => ({ id: g.id, title: g.title }));
-
   // Aplanar grupos → ítems, inyectando group.title en cada ítem
   const items = [];
   groups.forEach(g => {
@@ -3120,8 +3133,87 @@ async function cargarDesdeMondayDirecto(token) {
   });
 
   if (!items.length) throw new Error("Sin items");
+  return { groups, items };
+}
+
+async function cargarDesdeMondayDirecto(token) {
+  const { groups, items } = await consultarItemsMonday(token);
+  // Guardar grupos para uso en el modal Nuevo Mes
+  _mondayGroups = groups.map(g => ({ id: g.id, title: g.title }));
   console.log("[Monday] Grupos encontrados:", groups.map(g => g.title));
   procesarItemsMonday(items);
+  _iniciarPollingTabla();
+}
+
+// ── REFRESCO AUTOMÁTICO DE LA TABLA PRINCIPAL (trabajo colaborativo) ─────────
+// Cada TABLA_POLL_MS consulta Monday y aplica solo los cambios hechos por otras personas.
+// No toca nada mientras el usuario edita una celda de la tabla ni las filas que él acaba de guardar.
+const TABLA_POLL_MS = 30000;
+const TABLA_CAMPOS  = ["n","dia","op","est","resp","area","pais","tipo","com"];
+let _tablaPollTimer = null;
+let _tablaRefrescando = false;
+
+function _usuarioEditandoTabla() {
+  const a = document.activeElement;
+  return !!(a && a.closest && a.closest("#tbody") && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName));
+}
+
+async function _refrescarTablaPrincipal() {
+  if (_tablaRefrescando || document.hidden) return;
+  const token = getMondayToken();
+  if (!token || !DATA.length) return;
+  if (_usuarioEditandoTabla() || _escriturasPendientes > 0) return;   // reintenta en el siguiente ciclo
+  _tablaRefrescando = true;
+  const inicio = Date.now();
+  try {
+    const { items } = await consultarItemsMonday(token);
+    // Si el usuario empezó a editar o guardar mientras se consultaba, se descarta este ciclo
+    if (_usuarioEditandoTabla() || _escriturasPendientes > 0) return;
+
+    const remotos = mapearItemsMonday(items);
+    normalizarDatos(remotos);
+
+    const porId = new Map(DATA.filter(d => d.mondayId).map(d => [d.mondayId, d]));
+    const cambiados = new Set();
+    let estructura = remotos.length !== DATA.length;
+
+    const nuevaData = remotos.map(r => {
+      const local = porId.get(r.mondayId);
+      if (!local) { estructura = true; return r; }
+      // Fila escrita por este usuario hace poco: se conserva su versión local
+      if ((_ultimaEscritura[r.mondayId] || 0) > inicio - 8000) return local;
+      if (TABLA_CAMPOS.some(c => (local[c] ?? "") !== (r[c] ?? ""))) {
+        cambiados.add(r.mondayId);
+        return Object.assign(local, r);
+      }
+      return local;
+    });
+
+    if (!cambiados.size && !estructura) return;
+
+    DATA = nuevaData;
+    cambiados.forEach(id => _resaltarIds.add(id));
+    const pg = _pgCurrent;
+    reconstruirFiltros();
+    render();
+    _pgCurrent = pg;
+    renderTablaPagina();
+    console.log(`[Monday] Refresco: ${cambiados.size} fila(s) actualizadas por otros usuarios`);
+    setTimeout(() => {
+      cambiados.forEach(id => _resaltarIds.delete(id));
+      document.querySelectorAll("#tbody tr.row-changed").forEach(tr => tr.classList.remove("row-changed"));
+    }, 6000);
+  } catch (e) {
+    console.warn("[Monday] refresco de tabla:", e.message);
+  } finally {
+    _tablaRefrescando = false;
+  }
+}
+
+function _iniciarPollingTabla() {
+  if (_tablaPollTimer) return;
+  _tablaPollTimer = setInterval(_refrescarTablaPrincipal, TABLA_POLL_MS);
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) _refrescarTablaPrincipal(); });
 }
 
 function cargarDesdeMondayAPI() {
