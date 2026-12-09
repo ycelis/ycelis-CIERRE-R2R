@@ -242,7 +242,7 @@ footer{margin-top:28px;padding-top:12px;border-top:1px solid #e5e7eb;text-align:
     <span class="file-status" id="file-status"></span>
   </div>
   <div style="display:flex;align-items:center;gap:8px">
-    <button class="btn btn-out" style="padding:4px 10px;font-size:11px" id="btn-token" onclick="configurarTokenMonday()">🔑 Token Monday</button>
+    <button class="btn btn-out" style="padding:4px 10px;font-size:11px" id="btn-login-monday" onclick="iniciarSesionMonday()">🔑 Iniciar sesión con Monday</button>
     <button class="btn btn-out" style="padding:4px 10px;font-size:11px" id="btn-recargar" onclick="cargarDesdeMondayAPI()">🔄 Recargar</button>
   </div>
   <input type="file" id="file-input" accept=".xlsx,.xls" style="display:none">
@@ -2837,6 +2837,58 @@ document.getElementById("btn-lang").addEventListener("click", () => {
 const MONDAY_BOARD_ID = "18432754378";
 const MONDAY_API_URL  = "https://api.monday.com/v2";
 
+// Puente OAuth 2.1 de Cloudflare Worker para GitHub Pages
+const WORKER_URL = "https://r2r-monday.yeimi-celis.workers.dev";
+const SID_KEY    = "r2r-monday-sid";
+
+// Capturar el ID de sesión que entrega el Worker tras el login con OAuth
+(function _capturarSesionOAuth() {
+  const hash = location.hash || "";
+  const m = hash.match(/#session=([A-Za-z0-9_-]+)/);
+  if (m) {
+    localStorage.setItem(SID_KEY, m[1]);
+    try { history.replaceState(null, "", location.pathname + location.search); } catch(e) {}
+  }
+})();
+
+function getSessionId() {
+  return (localStorage.getItem(SID_KEY) || "").trim();
+}
+
+function iniciarSesionMonday() {
+  const returnUrl = encodeURIComponent(location.origin + location.pathname);
+  location.href = WORKER_URL + "/monday/login?return=" + returnUrl;
+}
+
+async function cerrarSesionMonday() {
+  const sid = getSessionId();
+  if (sid) {
+    try {
+      await fetch(WORKER_URL + "/monday/logout", {
+        method: "POST",
+        headers: { "Authorization": "Bearer " + sid }
+      });
+    } catch(e) {}
+    localStorage.removeItem(SID_KEY);
+  }
+  location.reload();
+}
+
+function _actualizarBotonSesion() {
+  const btn = document.getElementById("btn-login-monday");
+  if (!btn) return;
+  const sid = getSessionId();
+  if (sid) {
+    btn.innerHTML = "🚪 Cerrar sesión";
+    btn.onclick = cerrarSesionMonday;
+    btn.title = "Cerrar sesión de Monday";
+  } else {
+    btn.innerHTML = "🔑 Iniciar sesión con Monday";
+    btn.onclick = iniciarSesionMonday;
+    btn.title = "Iniciar sesión en Monday con tu cuenta corporativa (OAuth)";
+  }
+}
+
 // Inicialización del SDK oficial de Monday para autenticación OAuth 2.1
 const _mondaySDK = (typeof window.mondaySdk === "function") ? window.mondaySdk() : null;
 
@@ -2846,13 +2898,15 @@ if (_mondaySDK) {
     _mondaySDK.listen("context", res => {
       if (res?.data?.boardId) {
         localStorage.setItem("monday_board_id", String(res.data.boardId));
+        cargarDatosDashboard();
       }
     });
   } catch(e) {}
 }
 
-// Llamada unificada a la API de Monday (prioriza SDK OAuth 2.1; usa token manual solo como fallback)
+// Llamada unificada a la API de Monday
 async function mondayApiCall(query) {
+  // 1. Si está embebido en Monday (iframe), usar SDK nativo
   if (_mondaySDK && typeof _mondaySDK.api === "function") {
     try {
       const res = await _mondaySDK.api(query);
@@ -2863,6 +2917,30 @@ async function mondayApiCall(query) {
     }
   }
 
+  // 2. Si tiene sesión OAuth vía Cloudflare Worker (GitHub Pages)
+  const sid = getSessionId();
+  if (sid && WORKER_URL) {
+    const res = await fetch(WORKER_URL + "/monday/graphql", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "Authorization": "Bearer " + sid,
+        "API-Version": "2024-01"
+      },
+      body: JSON.stringify({ query })
+    });
+    if (res.status === 401) {
+      localStorage.removeItem(SID_KEY);
+      _actualizarBotonSesion();
+      throw new Error("La sesión de Monday expiró. Haz clic en Iniciar sesión con Monday.");
+    }
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    const json = await res.json();
+    if (json.errors && json.errors.length) throw new Error(json.errors[0].message);
+    return json;
+  }
+
+  // 3. Fallback con token manual
   const token = getMondayToken();
   if (token) {
     const res = await fetch(MONDAY_API_URL, {
@@ -2880,7 +2958,7 @@ async function mondayApiCall(query) {
     return json;
   }
 
-  throw new Error("No hay conexión con Monday (sesión OAuth requerida).");
+  throw new Error("Inicia sesión con tu cuenta de Monday para cargar y editar el tablero.");
 }
 
 function getMondayToken() {
@@ -3220,10 +3298,16 @@ async function autoCargarDesdeRepo(silencioso = false) {
     descManual.style.display = "none";
 
   } catch(err) {
-    const motivo = _motivoSinMonday || "No se pudo leer Monday.";
-    descAuto.innerHTML = `⚠️ <strong>Sin conexión con Monday.</strong> ${motivo} Se muestran datos de ejemplo de un solo mes.
-      <span style="margin-left:8px;font-size:11px;cursor:pointer;color:#3b82d4;font-weight:700" onclick="configurarTokenMonday()">🔑 Ingresar token</span>
-      <span style="margin-left:8px;font-size:11px;cursor:pointer;color:#3b82d4" onclick="cargarDesdeMondayAPI()">🔃 Reintentar</span>`;
+    const sid = getSessionId();
+    _actualizarBotonSesion();
+    const motivo = _motivoSinMonday || "Inicia sesión para sincronizar los datos.";
+    if (!sid) {
+      descAuto.innerHTML = `⚠️ <strong>Sesión no iniciada.</strong> Inicia sesión con tu cuenta de Monday para sincronizar el tablero en tiempo real.
+        <span style="margin-left:8px;font-size:11px;cursor:pointer;color:#3b82d4;font-weight:700" onclick="iniciarSesionMonday()">🔑 Iniciar sesión</span>`;
+    } else {
+      descAuto.innerHTML = `⚠️ <strong>Sin conexión con Monday.</strong> ${motivo}
+        <span style="margin-left:8px;font-size:11px;cursor:pointer;color:#3b82d4;font-weight:700" onclick="cargarDesdeMondayAPI()">🔃 Reintentar</span>`;
+    }
     descAuto.style.color = "#b45309";
     descManual.style.display = "none";
     // Inicializar con datos precargados si no hay nada
@@ -3233,7 +3317,8 @@ async function autoCargarDesdeRepo(silencioso = false) {
   }
 }
 
-// Inicializar — primero intenta Monday.com, luego Excel, luego manual
+// Inicializar estado del botón de sesión y cargar datos
+_actualizarBotonSesion();
 cargarDesdeMondayAPI();
 </script>
 </body>
